@@ -1,6 +1,6 @@
 # Arch Linux: kernels on `cust`, root on `userdata`
 
-v0.2.0
+v0.2.1
 
 teto (slot B) looks for `teto.cfg` on `LABEL=arch_rootfs` at `/boot/teto/teto.cfg`, then on GPT `cust`. Kernels can stay on that same volume; `flashkernel.sh` still copies them to `cust/teto` for the old layout. The Linux rootfs stays on `userdata` in `/linux`.
 

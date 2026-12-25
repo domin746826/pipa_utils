@@ -71,6 +71,26 @@ static void cmdline_sanitize(char *cmd, unsigned cap, const uint8_t *src,
 	cmd[o] = 0;
 }
 
+static void cmdline_append(char *cmd, unsigned cap, const char *add)
+{
+	unsigned n, a;
+
+	if (!add || !add[0])
+		return;
+	n = (unsigned)strlen(cmd);
+	a = (unsigned)strlen(add);
+	if (!n) {
+		if (a + 1 > cap)
+			return;
+		memcpy(cmd, add, a + 1);
+		return;
+	}
+	if (n + 1 + a + 1 > cap)
+		return;
+	cmd[n++] = ' ';
+	memcpy(cmd + n, add, a + 1);
+}
+
 static struct vol boot_vol;
 
 static int load_spec(const char *spec, void *dst,
@@ -226,6 +246,7 @@ int linux_boot_entry(const struct boot_entry *entry)
 		fb_printf("empty cmdline\n");
 		return -3;
 	}
+	cmdline_append(cmdline, sizeof(cmdline), "bootloader=teto");
 	fb_printf("cmdline: %s\n", cmdline);
 
 	if (load_spec(entry->dtb, (void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP),

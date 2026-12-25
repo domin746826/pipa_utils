@@ -1,6 +1,6 @@
 # pipa_utils
 
-v0.2.0
+v0.2.1
 
 Tools for the Xiaomi Pad 6 (`pipa`).
 

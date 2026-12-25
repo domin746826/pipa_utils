@@ -151,7 +151,7 @@ static void draw_ui(int selected)
 	draw_centered(FOOTER_Y, 1,
 		      "VOL+/VOL-  Select    PWR  Boot    Hold PWR 1.5s  Fastboot",
 		      COL_MUTED, COL_BG);
-	draw_centered(VERSION_Y, 1, "v0.2.0", COL_SUB_DIM, COL_BG);
+	draw_centered(VERSION_Y, 1, "v0.2.1", COL_SUB_DIM, COL_BG);
 	draw_centered(CREDIT_Y, 1,
 		      "~domin746826   github.com/domin746826/pipa_utils",
 		      COL_SUB_DIM, COL_BG);

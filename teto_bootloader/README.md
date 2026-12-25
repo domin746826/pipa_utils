@@ -1,6 +1,6 @@
 # teto_bootloader
 
-v0.2.0
+v0.2.1
 
 Boot selector for the Xiaomi Pad 6 (`pipa`). ABL loads it like an ARM64 kernel. The menu picks Android or a Linux entry.
 
@@ -40,6 +40,7 @@ Example: [teto.cfg.example](teto.cfg.example).
 - `entry <id>` + `title`, `kernel`, `initrd`, `dtb`, `cmdline`
 - `kernel`, `initrd`, and `dtb` each name the volume and path: `LABEL=arch_rootfs:/boot/Image` or `PARTLABEL=cust:/teto/arch/Image`
 - `cmdline` is the full kernel command line in the same file, or a file spec such as `LABEL=arch_rootfs:/boot/cmdline.txt`
+- teto appends `bootloader=teto` to the kernel command line (Linux and Android) before jumping to the kernel
 - an `android` entry does not need paths
 
 If no valid config is found, the menu shows Android only. Linux does not boot from built-in default paths.

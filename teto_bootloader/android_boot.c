@@ -1155,6 +1155,7 @@ int android_boot_go(char slot)
 		idxbuf[1] = 0;
 		cmdline_force(cmdline, sizeof(cmdline), "androidboot.dtb_idx=",
 			      idxbuf);
+		cmdline_append(cmdline, sizeof(cmdline), "bootloader=teto");
 		fb_printf("composed dtbo_idx=%u dtb_idx=%u\n", dtbo_idx, dtb_idx);
 	}
 
