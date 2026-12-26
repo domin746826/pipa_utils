@@ -1,6 +1,63 @@
 #include "font_ter232n.h"
 #include "minilibc.h"
 
+static int ui_orient;
+
+void fb_set_orient(int orient)
+{
+	if (orient < 0 || orient > 3)
+		orient = 2;
+	ui_orient = orient;
+}
+
+int fb_ui_width(void)
+{
+	return (ui_orient == 1 || ui_orient == 3) ? FB_HEIGHT : FB_WIDTH;
+}
+
+int fb_ui_height(void)
+{
+	return (ui_orient == 1 || ui_orient == 3) ? FB_WIDTH : FB_HEIGHT;
+}
+
+static void fb_map(int lx, int ly, int *px, int *py)
+{
+	switch (ui_orient) {
+	case 0:
+		/* Logo at the top: the panel is held upside down relative to the UI. */
+		*px = (FB_WIDTH - 1) - lx;
+		*py = (FB_HEIGHT - 1) - ly;
+		break;
+	case 1:
+		*px = ly;
+		*py = (FB_HEIGHT - 1) - lx;
+		break;
+	case 3:
+		*px = (FB_WIDTH - 1) - ly;
+		*py = lx;
+		break;
+	default:
+		/* 2: logo at the bottom, portrait upright. */
+		*px = lx;
+		*py = ly;
+		break;
+	}
+}
+
+static void fb_plot(int lx, int ly, uint32_t color)
+{
+	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
+	int px, py;
+
+	if ((unsigned)lx >= (unsigned)fb_ui_width() ||
+	    (unsigned)ly >= (unsigned)fb_ui_height())
+		return;
+	fb_map(lx, ly, &px, &py);
+	if ((unsigned)px >= FB_WIDTH || (unsigned)py >= FB_HEIGHT)
+		return;
+	fb[(unsigned)py * FB_STRIDE + (unsigned)px] = color;
+}
+
 static int glyph_for(uint32_t cp)
 {
 	if (cp < 256)
@@ -61,8 +118,54 @@ void fb_putc(int x, int y, int scale, uint32_t cp, uint32_t fg, uint32_t bg)
 	if (gi < 0)
 		return;
 
-	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
 	const uint8_t *g = font_ter232n[gi];
+	uint32_t *fb = (uint32_t *)FB_ADDR;
+	int uw = fb_ui_width();
+	int uh = fb_ui_height();
+
+	/* Scale 1 on a fully visible cell: write contiguous physical spans. */
+	if (scale == 1 && x >= 0 && y >= 0 &&
+	    x + FONT_W <= uw && y + FONT_H <= uh) {
+		if (ui_orient == 1) {
+			for (int col = 0; col < FONT_W; col++) {
+				uint32_t *dst = fb +
+					(unsigned)(FB_HEIGHT - 1 - (x + col)) * FB_STRIDE +
+					(unsigned)y;
+
+				for (int row = 0; row < FONT_H; row++) {
+					unsigned bits = ((unsigned)g[row * 2] << 8) | g[row * 2 + 1];
+
+					dst[row] = (bits & (0x8000u >> col)) ? fg : bg;
+				}
+			}
+			return;
+		}
+		if (ui_orient == 3) {
+			for (int col = 0; col < FONT_W; col++) {
+				uint32_t *dst = fb + (unsigned)(x + col) * FB_STRIDE;
+
+				for (int row = 0; row < FONT_H; row++) {
+					unsigned bits = ((unsigned)g[row * 2] << 8) | g[row * 2 + 1];
+
+					dst[FB_WIDTH - 1 - (y + row)] =
+						(bits & (0x8000u >> col)) ? fg : bg;
+				}
+			}
+			return;
+		}
+		if (ui_orient == 0) {
+			for (int row = 0; row < FONT_H; row++) {
+				unsigned bits = ((unsigned)g[row * 2] << 8) | g[row * 2 + 1];
+				uint32_t *dst = fb +
+					(unsigned)(FB_HEIGHT - 1 - (y + row)) * FB_STRIDE;
+
+				for (int col = 0; col < FONT_W; col++)
+					dst[FB_WIDTH - 1 - (x + col)] =
+						(bits & (0x8000u >> col)) ? fg : bg;
+			}
+			return;
+		}
+	}
 
 	for (int row = 0; row < FONT_H; row++) {
 		unsigned bits = ((unsigned)g[row * 2] << 8) | g[row * 2 + 1];
@@ -70,14 +173,23 @@ void fb_putc(int x, int y, int scale, uint32_t cp, uint32_t fg, uint32_t bg)
 			uint32_t color = (bits & (0x8000u >> col)) ? fg : bg;
 			int x0 = x + col * scale;
 			int y0 = y + row * scale;
+
 			for (int dy = 0; dy < scale; dy++) {
-				int py = y0 + dy;
-				if ((unsigned)py >= FB_HEIGHT)
+				int ly = y0 + dy;
+
+				if ((unsigned)ly >= (unsigned)uh)
 					continue;
 				for (int dx = 0; dx < scale; dx++) {
-					int px = x0 + dx;
-					if ((unsigned)px >= FB_WIDTH)
+					int lx = x0 + dx;
+					int px, py;
+
+					if ((unsigned)lx >= (unsigned)uw)
 						continue;
+					if (ui_orient == 2) {
+						fb[(unsigned)ly * FB_STRIDE + (unsigned)lx] = color;
+						continue;
+					}
+					fb_map(lx, ly, &px, &py);
 					fb[(unsigned)py * FB_STRIDE + (unsigned)px] = color;
 				}
 			}
@@ -111,6 +223,9 @@ void fb_puts(int x, int y, int scale, const char *utf8, uint32_t fg, uint32_t bg
 static int print_x;
 static int print_y;
 static int print_top;
+static int print_left;
+static int print_right;
+static int print_bottom;
 static uint32_t print_fg = FB_COLOR_RED;
 static uint32_t print_bg = FB_COLOR_BLACK;
 static const int print_scale = 1;
@@ -143,28 +258,75 @@ static void fb_fill_pixels(uint32_t *dst, unsigned n, uint32_t color)
 
 static void fb_scroll(int rows, uint32_t bg)
 {
-	uint8_t *fb = (uint8_t *)FB_ADDR;
-	unsigned top, row_bytes, shift, total, keep;
+	uint32_t *fb = (uint32_t *)FB_ADDR;
+	int top = print_top;
+	int bot = print_bottom;
+	int left = print_left;
+	int right = print_right;
+	int ly, py, n, move;
 
-	if (print_top < 0)
+	if (top < 0)
 		top = 0;
-	else if (print_top >= FB_HEIGHT)
+	if (bot > fb_ui_height())
+		bot = fb_ui_height();
+	if (bot <= top || rows <= 0 || rows >= bot - top)
 		return;
-	else
-		top = (unsigned)print_top;
-
-	if (rows <= 0 || (unsigned)rows >= FB_HEIGHT - top)
+	if (left < 0)
+		left = 0;
+	if (right > fb_ui_width())
+		right = fb_ui_width();
+	if (right <= left)
 		return;
+	n = right - left;
+	move = bot - top - rows;
 
-	row_bytes = FB_STRIDE * 4u;
-	shift = (unsigned)rows * row_bytes;
-	total = (FB_HEIGHT - top) * row_bytes;
-	keep = total - shift;
+	if (ui_orient == 2) {
+		for (ly = top; ly < top + move; ly++)
+			memmove(fb + (unsigned)ly * FB_STRIDE + (unsigned)left,
+				fb + (unsigned)(ly + rows) * FB_STRIDE + (unsigned)left,
+				(unsigned)n * 4u);
+		for (ly = top + move; ly < bot; ly++)
+			fb_fill_pixels(fb + (unsigned)ly * FB_STRIDE + (unsigned)left,
+				       (unsigned)n, bg);
+	} else if (ui_orient == 0) {
+		int px = FB_WIDTH - right;
 
-	/* Only the console from print_top down; leave the menu/logo in place. */
-	memmove(fb + top * row_bytes, fb + top * row_bytes + shift, keep);
-	fb_fill_pixels((uint32_t *)(fb + top * row_bytes + keep),
-		       shift / 4u, bg);
+		/* Logical rows are separate physical rows, so a direct copy is safe. */
+		for (ly = top; ly < top + move; ly++) {
+			int src_py = (FB_HEIGHT - 1) - (ly + rows);
+			int dst_py = (FB_HEIGHT - 1) - ly;
+
+			memcpy(fb + (unsigned)dst_py * FB_STRIDE + (unsigned)px,
+			       fb + (unsigned)src_py * FB_STRIDE + (unsigned)px,
+			       (unsigned)n * 4u);
+		}
+		for (ly = top + move; ly < bot; ly++) {
+			int dst_py = (FB_HEIGHT - 1) - ly;
+
+			fb_fill_pixels(fb + (unsigned)dst_py * FB_STRIDE + (unsigned)px,
+				       (unsigned)n, bg);
+		}
+	} else if (ui_orient == 1) {
+		/*
+		 * Logical y is physical x, so a console scroll is a horizontal
+		 * shift of each physical row covered by the clip.
+		 */
+		for (py = FB_HEIGHT - right; py < FB_HEIGHT - left; py++) {
+			uint32_t *row = fb + (unsigned)py * FB_STRIDE;
+
+			memmove(row + top, row + top + rows, (unsigned)move * 4u);
+			fb_fill_pixels(row + top + move, (unsigned)rows, bg);
+		}
+	} else {
+		for (py = left; py < right; py++) {
+			uint32_t *row = fb + (unsigned)py * FB_STRIDE;
+
+			memmove(row + (FB_WIDTH - (bot - rows)),
+				row + (FB_WIDTH - bot), (unsigned)move * 4u);
+			fb_fill_pixels(row + (FB_WIDTH - bot), (unsigned)rows, bg);
+		}
+	}
+	asm volatile("dsb sy" ::: "memory");
 }
 
 void fb_fill_rows(int y0, int y1, uint32_t color)
@@ -201,15 +363,36 @@ void fb_fill_rect(int x, int y, int w, int h, uint32_t color)
 	uint32_t *fb = (uint32_t *)FB_ADDR;
 	int x0 = x < 0 ? 0 : x;
 	int y0 = y < 0 ? 0 : y;
-	int x1 = x + w > FB_WIDTH ? FB_WIDTH : x + w;
-	int y1 = y + h > FB_HEIGHT ? FB_HEIGHT : y + h;
+	int x1 = x + w > fb_ui_width() ? fb_ui_width() : x + w;
+	int y1 = y + h > fb_ui_height() ? fb_ui_height() : y + h;
 
 	if (x0 >= x1 || y0 >= y1)
 		return;
 
-	for (int py = y0; py < y1; py++)
-		fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)x0,
-			       (unsigned)(x1 - x0), color);
+	if (ui_orient == 2) {
+		for (int py = y0; py < y1; py++)
+			fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)x0,
+				       (unsigned)(x1 - x0), color);
+	} else if (ui_orient == 0) {
+		int px = FB_WIDTH - x1;
+		int pw = x1 - x0;
+
+		for (int ly = y0; ly < y1; ly++) {
+			int py = (FB_HEIGHT - 1) - ly;
+
+			fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)px,
+				       (unsigned)pw, color);
+		}
+	} else if (ui_orient == 1) {
+		for (int py = FB_HEIGHT - x1; py < FB_HEIGHT - x0; py++)
+			fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)y0,
+				       (unsigned)(y1 - y0), color);
+	} else {
+		for (int py = x0; py < x1; py++)
+			fb_fill_pixels(fb + (unsigned)py * FB_STRIDE +
+					       (unsigned)(FB_WIDTH - y1),
+				       (unsigned)(y1 - y0), color);
+	}
 	asm volatile("dsb sy" ::: "memory");
 }
 
@@ -238,7 +421,6 @@ static uint32_t rgb565_to_xrgb8888(uint16_t c)
 void fb_draw_rle565(int x, int y, int w, int h, int scale,
 		    const uint16_t *rle, unsigned pairs)
 {
-	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
 	int sx = 0, sy = 0;
 
 	if (scale < 1)
@@ -261,15 +443,8 @@ void fb_draw_rle565(int x, int y, int w, int h, int scale,
 			int dx0 = x + sx * scale;
 			int dy0 = y + sy * scale;
 			for (int dy = 0; dy < scale; dy++) {
-				int py = dy0 + dy;
-				if ((unsigned)py >= FB_HEIGHT)
-					continue;
-				volatile uint32_t *row = fb + (unsigned)py * FB_STRIDE;
-				for (int dx = 0; dx < scale; dx++) {
-					int px = dx0 + dx;
-					if ((unsigned)px < FB_WIDTH)
-						row[px] = argb;
-				}
+				for (int dx = 0; dx < scale; dx++)
+					fb_plot(dx0 + dx, dy0 + dy, argb);
 			}
 			if (++sx == w) {
 				sx = 0;
@@ -280,11 +455,28 @@ void fb_draw_rle565(int x, int y, int w, int h, int scale,
 	asm volatile("dsb sy" ::: "memory");
 }
 
+void fb_print_set_clip(int x, int y, int w, int h)
+{
+	print_left = x;
+	print_top = y;
+	print_right = x + w;
+	print_bottom = y + h;
+	if (print_right > fb_ui_width())
+		print_right = fb_ui_width();
+	if (print_bottom > fb_ui_height())
+		print_bottom = fb_ui_height();
+}
+
 void fb_print_goto(int x, int y)
 {
+	print_left = x;
 	print_x = x;
 	print_y = y;
 	print_top = y;
+	if (print_right <= print_left)
+		print_right = fb_ui_width();
+	if (print_bottom <= print_top)
+		print_bottom = fb_ui_height();
 }
 
 int fb_print_y(void)
@@ -303,7 +495,7 @@ void fb_print(const char *str)
 	while (*str) {
 		if (*str == '\n') {
 			print_y += cell_h;
-			print_x = 0;
+			print_x = print_left;
 			str++;
 		} else {
 			uint32_t cp;
@@ -312,13 +504,13 @@ void fb_print(const char *str)
 			print_x += cell_w;
 			str += n;
 
-			if (print_x + cell_w > FB_WIDTH) {
-				print_x = 0;
+			if (print_x + cell_w > print_right) {
+				print_x = print_left;
 				print_y += cell_h;
 			}
 		}
 
-		if (print_y + cell_h > FB_HEIGHT) {
+		if (print_y + cell_h > print_bottom) {
 			fb_scroll(cell_h, print_bg);
 			print_y -= cell_h;
 			if (print_y < print_top)

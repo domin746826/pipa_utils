@@ -136,9 +136,9 @@ static int spmi_write8(int apid, uint16_t addr, uint8_t val)
 	return -1;
 }
 
-static int psci_system_reset(void)
+static int psci_call(uint64_t fid)
 {
-	register uint64_t x0 asm("x0") = 0x84000009; /* PSCI SYSTEM_RESET */
+	register uint64_t x0 asm("x0") = fid;
 	register uint64_t x1 asm("x1") = 0;
 	register uint64_t x2 asm("x2") = 0;
 	register uint64_t x3 asm("x3") = 0;
@@ -148,6 +148,11 @@ static int psci_system_reset(void)
 		     : "r"(x1), "r"(x2), "r"(x3)
 		     : "x4", "x5", "x6", "x7", "x8", "memory");
 	return (int)x0;
+}
+
+static int psci_system_reset(void)
+{
+	return psci_call(0x84000009); /* PSCI SYSTEM_RESET */
 }
 
 /* Ask ABL to come back in fastboot, then reset. Does not touch regulators. */
@@ -167,6 +172,14 @@ void keys_reboot(void)
 {
 	asm volatile("dsb sy" ::: "memory");
 	psci_system_reset();
+}
+
+void keys_poweroff(void)
+{
+	asm volatile("dsb sy" ::: "memory");
+	psci_call(0x84000008); /* PSCI SYSTEM_OFF */
+	for (;;)
+		asm volatile("wfe");
 }
 
 uint64_t keys_ticks(void)

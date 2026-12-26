@@ -36,6 +36,11 @@ struct font_map {
 extern const struct font_map font_map[];
 extern const unsigned font_map_len;
 
+/* 0/2 portrait, 1/3 landscape. -1 keeps the upright portrait layout. */
+void fb_set_orient(int orient);
+int fb_ui_width(void);
+int fb_ui_height(void);
+
 void fb_putc(int x, int y, int scale, uint32_t cp, uint32_t fg, uint32_t bg);
 void fb_puts(int x, int y, int scale, const char *utf8, uint32_t fg, uint32_t bg);
 int fb_text_width(const char *utf8, int scale);
@@ -46,6 +51,7 @@ void fb_draw_rle565(int x, int y, int w, int h, int scale,
 		    const uint16_t *rle, unsigned pairs);
 
 void fb_print_goto(int x, int y);
+void fb_print_set_clip(int x, int y, int w, int h);
 int fb_print_y(void);
 void fb_print_set_color(uint32_t fg, uint32_t bg);
 void fb_print(const char *str);

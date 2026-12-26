@@ -13,6 +13,9 @@ void keys_reboot_bootloader(void);
 /* Cold reset via PSCI; ABL boots the active slot again. */
 void keys_reboot(void);
 
+/* Power off via PSCI SYSTEM_OFF. */
+void keys_poweroff(void);
+
 /* ARM generic counter helpers for button hold timing. */
 uint64_t keys_ticks(void);
 uint64_t keys_tick_hz(void);

@@ -1,11 +1,14 @@
 default arch
 timeout 0
+pass_fbcon_rotate
 
 entry android
   title Android
+  description slot A
 
 entry arch
   title Arch Linux
+  description Arch Linux from arch_rootfs partition
   kernel LABEL=arch_rootfs:/boot/Image
   initrd LABEL=arch_rootfs:/boot/initramfs.img
   dtb    LABEL=arch_rootfs:/boot/dtbs/qcom/sm8250-xiaomi-pipa.dtb
@@ -13,6 +16,7 @@ entry arch
 
 entry arch-cust
   title Arch from cust
+  description Arch Linux from cust partitionz
   kernel PARTLABEL=cust:/teto/arch/Image
   initrd PARTLABEL=cust:/teto/arch/initramfs.img
   dtb    PARTLABEL=cust:/teto/arch/dtb

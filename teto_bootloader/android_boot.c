@@ -80,6 +80,21 @@ static const char pipa_cmdline_extra[] =
 	"androidboot.ramdump=disable "
 	"androidboot.dp=0x0";
 
+static const char pipa_cmdline_recovery[] =
+	"androidboot.verifiedbootstate=orange "
+	"androidboot.keymaster=1 "
+	"androidboot.bootdevice=1d84000.ufshc "
+	"androidboot.boot_devices=soc/1d84000.ufshc "
+	"androidboot.secureboot=1 "
+	"androidboot.hwversion=4.19.0 "
+	"androidboot.hwc=GLOBAL "
+	"androidboot.hwlevel=MP "
+	"androidboot.baseband=apq "
+	"androidboot.ori=01 "
+	"rootwait ro init=/init "
+	"androidboot.ramdump=disable "
+	"androidboot.dp=0x0";
+
 extern void trampoline_code_start(void);
 extern void trampoline_code_end(void);
 extern uint8_t mmu_table[4096];
@@ -954,7 +969,69 @@ static void fix_android_fstab_dynamic(void *dst)
 	}
 }
 
-int android_boot_go(char slot)
+#define VRD_TYPE_NONE      0u
+#define VRD_TYPE_PLATFORM  1u
+#define VRD_TYPE_RECOVERY  2u
+#define VRD_TYPE_DLKM      3u
+#define VRD_TABLE_MAX      8192u
+
+static int recovery_ramdisk_wanted(uint32_t type)
+{
+	return type == VRD_TYPE_NONE || type == VRD_TYPE_PLATFORM ||
+	       type == VRD_TYPE_RECOVERY || type == VRD_TYPE_DLKM;
+}
+
+/*
+ * Load vendor_boot v4 fragments needed for recovery.
+ * Returns loaded byte count, or <0 when the table cannot be used.
+ */
+static int load_recovery_vendor_ramdisk(const struct gpt_part *vendor,
+					uint32_t vpage, uint32_t vhdr_pages,
+					uint32_t vrd_pages, uint32_t vdtb_pages,
+					uint32_t vrd_size, uint32_t table_size,
+					uint32_t entry_num, uint32_t entry_size,
+					uint64_t rd_pos, uint32_t *loaded_out)
+{
+	static uint8_t table[VRD_TABLE_MAX];
+	uint64_t table_off;
+	uint32_t i, loaded = 0;
+	int saw_recovery = 0;
+
+	if (!table_size || !entry_num || entry_size < 12u ||
+	    table_size > VRD_TABLE_MAX ||
+	    entry_num > table_size / entry_size)
+		return -1;
+
+	table_off = (uint64_t)(vhdr_pages + vrd_pages + vdtb_pages) * vpage;
+	if (gpt_read(vendor, table_off, table, table_size) != 0)
+		return -1;
+
+	for (i = 0; i < entry_num; i++) {
+		const uint8_t *ent = table + i * entry_size;
+		uint32_t size = rd32(ent);
+		uint32_t off = rd32(ent + 4);
+		uint32_t type = rd32(ent + 8);
+
+		if (!size || !recovery_ramdisk_wanted(type))
+			continue;
+		if (off > vrd_size || size > vrd_size - off ||
+		    loaded > 128u * 1024u * 1024u - size)
+			return -1;
+		if (type == VRD_TYPE_RECOVERY)
+			saw_recovery = 1;
+		if (load_range(vendor,
+			       (uint64_t)vhdr_pages * vpage + off,
+			       rd_pos + loaded, size, "recovery_rd"))
+			return -2;
+		loaded += size;
+	}
+	if (!saw_recovery || !loaded)
+		return -1;
+	*loaded_out = loaded;
+	return 0;
+}
+
+static int android_boot_slot(char slot, int recovery)
 {
 	struct gpt_part boot, vendor, init_boot;
 	uint8_t vhdr[BOOT_PAGE];
@@ -966,6 +1043,7 @@ int android_boot_go(char slot)
 	uint32_t kernel_size = 0, boot_rd_size = 0, init_ksz = 0, init_rd_size = 0;
 	uint32_t vpage, vver, vrd_size, vhdr_pages, vrd_pages, vdtb_pages, vdtb_size;
 	uint32_t bootconfig_size = 0, bc_off = 0;
+	uint32_t vrd_table_size = 0, vrd_entry_num = 0, vrd_entry_size = 0;
 	uint32_t gen_off = 0, gen_size = 0, total_rd;
 	const struct gpt_part *gen_src = 0;
 	uint64_t rd_pos;
@@ -979,7 +1057,8 @@ int android_boot_go(char slot)
 	slot = ANDROID_SLOT;
 
 	fb_print_set_color(FB_COLOR_CYAN, FB_COLOR_BLACK);
-	fb_printf("\n>>> BOOT ANDROID slot _%c\n", slot);
+	fb_printf(recovery ? "\n>>> BOOT RECOVERY slot _%c\n" :
+			     "\n>>> BOOT ANDROID slot _%c\n", slot);
 	fb_print_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
 	/* Before overwriting the DTB: ABL may have placed its FDT at the same address. */
@@ -1013,14 +1092,17 @@ int android_boot_go(char slot)
 	}
 
 	/* ---- generic ramdisk: init_boot (A13+), otherwise boot ---- */
-	if (read_boot_hdr(&init_boot, &init_ksz, &init_rd_size) == 0 && init_rd_size) {
-		gen_src = &init_boot;
-		gen_off = BOOT_PAGE + page_align(init_ksz, BOOT_PAGE);
-		gen_size = init_rd_size;
-	} else if (boot_rd_size) {
-		gen_src = &boot;
-		gen_off = BOOT_PAGE + page_align(kernel_size, BOOT_PAGE);
-		gen_size = boot_rd_size;
+	if (!recovery) {
+		if (read_boot_hdr(&init_boot, &init_ksz, &init_rd_size) == 0 &&
+		    init_rd_size) {
+			gen_src = &init_boot;
+			gen_off = BOOT_PAGE + page_align(init_ksz, BOOT_PAGE);
+			gen_size = init_rd_size;
+		} else if (boot_rd_size) {
+			gen_src = &boot;
+			gen_off = BOOT_PAGE + page_align(kernel_size, BOOT_PAGE);
+			gen_size = boot_rd_size;
+		}
 	}
 
 	/* ---- vendor_boot (v3/v4): header, vendor ramdisk, bootconfig ---- */
@@ -1045,8 +1127,12 @@ int android_boot_go(char slot)
 		vdtb_pages = page_align(vdtb_size, vpage) / vpage;
 
 		if (vver >= 4) {
-			uint32_t tbl_pages = page_align(rd32(vhdr + 2112), vpage) / vpage;
+			uint32_t tbl_pages;
 
+			vrd_table_size = rd32(vhdr + 2112);
+			vrd_entry_num = rd32(vhdr + 2116);
+			vrd_entry_size = rd32(vhdr + 2120);
+			tbl_pages = page_align(vrd_table_size, vpage) / vpage;
 			bootconfig_size = rd32(vhdr + 2124);
 			bc_off = (vhdr_pages + vrd_pages + vdtb_pages + tbl_pages) * vpage;
 		}
@@ -1063,7 +1149,22 @@ int android_boot_go(char slot)
 
 	/* ---- ramdisk: vendor | generic | bootconfig (same order as ABL) ---- */
 	rd_pos = LOAD_RAMDISK_ADDR;
-	if (vrd_size) {
+	if (recovery && vver >= 4) {
+		uint32_t loaded = 0;
+		int rrc = load_recovery_vendor_ramdisk(&vendor, vpage, vhdr_pages,
+						       vrd_pages, vdtb_pages,
+						       vrd_size, vrd_table_size,
+						       vrd_entry_num, vrd_entry_size,
+						       rd_pos, &loaded);
+
+		if (rrc == 0) {
+			rd_pos += loaded;
+			vrd_size = loaded;
+		} else if (rrc == -2) {
+			return -10;
+		}
+	}
+	if (rd_pos == LOAD_RAMDISK_ADDR && vrd_size) {
 		if (load_range(&vendor, (uint64_t)vhdr_pages * vpage, rd_pos,
 			       vrd_size, "vendor_rd"))
 			return -10;
@@ -1123,7 +1224,9 @@ int android_boot_go(char slot)
 		}
 		cmdline_append(cmdline, sizeof(cmdline),
 			       (const char *)(vhdr + VENDOR_BOOT_ARGS_OFF));
-		cmdline_append(cmdline, sizeof(cmdline), pipa_cmdline_extra);
+		cmdline_append(cmdline, sizeof(cmdline),
+			       recovery ? pipa_cmdline_recovery :
+					  pipa_cmdline_extra);
 		cmdline_apply_panel(cmdline, sizeof(cmdline), panel_dsi, panel_wp);
 		cmdline_force(cmdline, sizeof(cmdline), "androidboot.slot_suffix=",
 			      suf);
@@ -1244,4 +1347,14 @@ int android_boot_go(char slot)
 
 	fb_printf("trampoline returned?!\n");
 	return -99;
+}
+
+int android_boot_go(char slot)
+{
+	return android_boot_slot(slot, 0);
+}
+
+int android_recovery_go(void)
+{
+	return android_boot_slot(ANDROID_SLOT, 1);
 }

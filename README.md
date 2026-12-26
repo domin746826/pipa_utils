@@ -1,6 +1,6 @@
 # pipa_utils
 
-v0.2.1
+v0.3.0
 
 Tools for the Xiaomi Pad 6 (`pipa`).
 
@@ -8,7 +8,7 @@ Tools for the Xiaomi Pad 6 (`pipa`).
 
 ![teto bootloader menu](img/teto_bootloader.jpg)
 
-- [teto_bootloader/](teto_bootloader/) — boot selector on `boot_b`; config is searched on `LABEL=arch_rootfs` and GPT `cust`.
+- [teto_bootloader/](teto_bootloader/) — teto bootloader on `boot_b`; config is searched on `LABEL=arch_rootfs` (`/boot` and `/linux/boot`) and GPT `cust`.
 - [teto_bootloader/README.md](teto_bootloader/README.md) — how to build, flash, and use teto.
 - [android_boot/](android_boot/) — initramfs, kernel cmdline, and copying kernels onto `cust`.
 

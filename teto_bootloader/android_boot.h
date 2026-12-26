@@ -39,3 +39,10 @@ int android_sync_boot_os_from_slot_a(void);
  * Does not return on success. AVB is skipped.
  */
 int android_boot_go(char slot);
+
+/*
+ * Boot Android recovery from slot A. Loads the vendor_boot recovery
+ * ramdisk and leaves out the normal generic ramdisk.
+ * Does not return on success.
+ */
+int android_recovery_go(void);

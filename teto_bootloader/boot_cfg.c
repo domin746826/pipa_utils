@@ -172,6 +172,11 @@ int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
 			cur = 0;
 			continue;
 		}
+		if (!strcmp(key, "pass_fbcon_rotate")) {
+			cfg->pass_fbcon_rotate = (!val[0] || strcmp(val, "0")) ? 1 : 0;
+			cur = 0;
+			continue;
+		}
 		if (!strcmp(key, "entry")) {
 			if (cfg->n >= BOOT_CFG_MAX)
 				return -2;
@@ -189,6 +194,8 @@ int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
 			continue;
 		if (!strcmp(key, "title"))
 			copy_str(cur->title, sizeof(cur->title), val);
+		else if (!strcmp(key, "description"))
+			copy_str(cur->description, sizeof(cur->description), val);
 		else if (!strcmp(key, "kernel"))
 			copy_str(cur->kernel, sizeof(cur->kernel), val);
 		else if (!strcmp(key, "initrd"))

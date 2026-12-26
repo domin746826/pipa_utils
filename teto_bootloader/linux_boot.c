@@ -71,6 +71,47 @@ static void cmdline_sanitize(char *cmd, unsigned cap, const uint8_t *src,
 	cmd[o] = 0;
 }
 
+static void cmdline_append(char *cmd, unsigned cap, const char *add);
+
+/* Replace `fbcon=rotate:N` or append it. */
+static void cmdline_set_fbcon_rotate(char *cmd, unsigned cap, int orient)
+{
+	char add[16];
+	char *p = cmd;
+	const char *key = "fbcon=rotate:";
+	unsigned klen = 13;
+
+	if (orient < 0 || orient > 9)
+		return;
+	add[0] = 'f';
+	add[1] = 'b';
+	add[2] = 'c';
+	add[3] = 'o';
+	add[4] = 'n';
+	add[5] = '=';
+	add[6] = 'r';
+	add[7] = 'o';
+	add[8] = 't';
+	add[9] = 'a';
+	add[10] = 't';
+	add[11] = 'e';
+	add[12] = ':';
+	add[13] = (char)('0' + orient);
+	add[14] = 0;
+
+	while (*p) {
+		if ((p == cmd || p[-1] == ' ') && !strncmp(p, key, klen)) {
+			char *d = p + klen;
+
+			if (*d >= '0' && *d <= '9')
+				*d = (char)('0' + orient);
+			return;
+		}
+		p++;
+	}
+	cmdline_append(cmd, cap, add);
+}
+
 static void cmdline_append(char *cmd, unsigned cap, const char *add)
 {
 	unsigned n, a;
@@ -205,7 +246,8 @@ static void patch_memory_mainline(void *dtb, const uint8_t *abl_reg, int abl_len
 	}
 }
 
-int linux_boot_entry(const struct boot_entry *entry)
+int linux_boot_entry(const struct boot_entry *entry, int fb_orient,
+		     int pass_fbcon_rotate)
 {
 	static uint8_t cmdbuf[CMDLINE_MAX] __attribute__((aligned(4096)));
 	static char cmdline[CMDLINE_MAX];
@@ -247,6 +289,14 @@ int linux_boot_entry(const struct boot_entry *entry)
 		return -3;
 	}
 	cmdline_append(cmdline, sizeof(cmdline), "bootloader=teto");
+	if (pass_fbcon_rotate && fb_orient >= 0) {
+		/*
+		 * Logo edge 0/1/2/3 is 180 degrees from fbcon rotate, so the
+		 * console would otherwise come up upside down in every hold.
+		 */
+		cmdline_set_fbcon_rotate(cmdline, sizeof(cmdline),
+					 (fb_orient + 2) & 3);
+	}
 	fb_printf("cmdline: %s\n", cmdline);
 
 	if (load_spec(entry->dtb, (void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP),
