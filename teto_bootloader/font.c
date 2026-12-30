@@ -1,5 +1,6 @@
 #include "font_ter232n.h"
 #include "minilibc.h"
+#include "usb_cdc.h"
 
 static int ui_orient;
 
@@ -492,6 +493,7 @@ void fb_print_set_color(uint32_t fg, uint32_t bg)
 
 void fb_print(const char *str)
 {
+	usb_cdc_log_write(str);
 	while (*str) {
 		if (*str == '\n') {
 			print_y += cell_h;
@@ -570,7 +572,7 @@ static void append_int(char *buf, unsigned *pos, unsigned cap, int64_t v,
 	}
 }
 
-static void vformat(char *buf, unsigned cap, const char *fmt, va_list ap)
+void vformat(char *buf, unsigned cap, const char *fmt, va_list ap)
 {
 	unsigned pos = 0;
 

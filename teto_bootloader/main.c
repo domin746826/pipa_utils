@@ -8,6 +8,7 @@
 #include "linux_boot.h"
 #include "minilibc.h"
 #include "pipa.h"
+#include "usb_cdc.h"
 #include "teto_img.h"
 #include "ufs.h"
 #include "vol.h"
@@ -52,6 +53,12 @@ static int linux_ok;
 static int android_ok;
 static char cfg_msg[128];
 static int fb_orient = -1;
+static struct boot_entry serial_entry;
+static int serial_boot_mode; /* 0 none, 1 custom, 2 entry */
+static int serial_boot_entry_idx = -1;
+
+static int serial_boot_target(void);
+static void serial_line_handler(const char *line);
 
 #define MENU_SLOTS_MIN 5
 #define MENU_LOG_GAP   96
@@ -670,6 +677,19 @@ static void power_menu_loop(void)
 	for (;;) {
 		int power = 0, vol_down = 0, vol_up = 0;
 
+		usb_cdc_poll();
+		if (serial_boot_mode) {
+			int mode = serial_boot_mode;
+			int idx = serial_boot_entry_idx;
+
+			serial_boot_mode = 0;
+			serial_boot_entry_idx = -1;
+			if (mode == 1)
+				(void)serial_boot_target();
+			else if (mode == 2 && idx >= 0 && (unsigned)idx < cfg.n)
+				boot_selected(idx);
+			return;
+		}
 		if (keys_read(&power, &vol_down, &vol_up) != 0) {
 			keys_pause();
 			continue;
@@ -741,6 +761,25 @@ static void menu_loop(int initial_sel)
 	for (;;) {
 		int power = 0, vol_down = 0, vol_up = 0;
 
+		usb_cdc_poll();
+		if (serial_boot_mode) {
+			int mode = serial_boot_mode;
+			int idx = serial_boot_entry_idx;
+
+			serial_boot_mode = 0;
+			serial_boot_entry_idx = -1;
+			if (mode == 1)
+				(void)serial_boot_target();
+			else if (mode == 2 && idx >= 0 && (unsigned)idx < cfg.n)
+				boot_selected(idx);
+			pwr_armed = 0;
+			continue;
+		}
+		if (usb_cdc_host_ready() && timeout_armed) {
+			clear_timeout_bar();
+			timeout_armed = 0;
+			timeout_bar_on = 0;
+		}
 		if (keys_read(&power, &vol_down, &vol_up) != 0) {
 			keys_pause();
 			continue;
@@ -865,6 +904,307 @@ static void load_config(void)
 	boot_cfg_fallback(&cfg);
 }
 
+
+static const char *serial_skip_ws(const char *p)
+{
+	while (*p == ' ' || *p == '\t')
+		p++;
+	return p;
+}
+
+static size_t serial_token_len(const char *p)
+{
+	size_t n = 0;
+
+	while (p[n] && p[n] != ' ' && p[n] != '\t')
+		n++;
+	return n;
+}
+
+static int serial_tok_eq(const char *p, size_t n, const char *s)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		if (p[i] != s[i])
+			return 0;
+	}
+	return s[n] == '\0';
+}
+
+static void serial_copy_trim(char *dst, size_t cap, const char *src)
+{
+	const char *start = serial_skip_ws(src);
+	const char *end = start + strlen(start);
+	size_t len;
+
+	while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+			       end[-1] == '\r' || end[-1] == '\n'))
+		end--;
+	len = (size_t)(end - start);
+	if (len >= cap)
+		len = cap ? cap - 1 : 0;
+	if (len)
+		memcpy(dst, start, len);
+	if (cap)
+		dst[len] = '\0';
+}
+
+static int serial_spec_ok(const char *s)
+{
+	return !strncmp(s, "LABEL=", 6) || !strncmp(s, "PARTLABEL=", 10);
+}
+
+static int serial_find_entry(const char *id)
+{
+	unsigned i;
+
+	for (i = 0; i < cfg.n; i++) {
+		if (!strcmp(cfg.e[i].id, id))
+			return (int)i;
+	}
+	return -1;
+}
+
+static void serial_list_entries(void)
+{
+	unsigned i;
+
+	for (i = 0; i < cfg.n; i++) {
+		const struct boot_entry *e = &cfg.e[i];
+
+		usb_cdc_printf("%s: %s [%s]\r\n", e->id, e->title,
+			       e->type == BOOT_ANDROID ? "android" : "linux");
+	}
+}
+
+static void serial_show_entry(void)
+{
+	usb_cdc_printf("kernel: %s\r\n", serial_entry.kernel[0] ? serial_entry.kernel : "(unset)");
+	usb_cdc_printf("initrd: %s\r\n", serial_entry.initrd[0] ? serial_entry.initrd : "(unset)");
+	usb_cdc_printf("dtb: %s\r\n", serial_entry.dtb[0] ? serial_entry.dtb : "(unset)");
+	usb_cdc_write("cmdline: ");
+	usb_cdc_write(serial_entry.cmdline[0] ? serial_entry.cmdline : "(unset)");
+	usb_cdc_write("\r\n");
+}
+
+static void serial_help(void)
+{
+	usb_cdc_write("Teto serial shell commands:\r\n"
+		      "  help                     show this help\r\n"
+		      "  list                     list teto.cfg entries\r\n"
+		      "  show                     show serial boot target\r\n"
+		      "  set kernel <LABEL=...>   set kernel image spec\r\n"
+		      "  set initrd <LABEL=...>   set initramfs spec\r\n"
+		      "  set dtb <LABEL=...>      set DTB spec\r\n"
+		      "  set cmdline <text|LABEL=...> set kernel cmdline or cmdline file\r\n"
+		      "  reset                    clear serial boot target\r\n"
+		      "  boot                     boot serial target\r\n"
+		      "  boot <id>                boot teto.cfg entry by id\r\n"
+		      "  boot <k> <i> <d> <cmd>   boot arbitrary kernel/initrd/dtb/cmdline\r\n"
+		      "  reboot | poweroff        reset or power off\r\n");
+}
+
+static int serial_boot_target(void)
+{
+	int rc;
+
+	if (!serial_entry.kernel[0] || !serial_entry.initrd[0] ||
+	    !serial_entry.dtb[0] || !serial_entry.cmdline[0]) {
+		usb_cdc_write("serial boot failed: kernel/initrd/dtb/cmdline not all set\r\n");
+		return -1;
+	}
+	serial_entry.type = BOOT_LINUX;
+	strcpy(serial_entry.id, "serial");
+	strcpy(serial_entry.title, "Serial boot");
+	ui_console_clip();
+	fb_print_goto(log_x, log_y);
+	fb_print_set_color(COL_TEXT_HI, COL_BG);
+	usb_cdc_drain(200);
+	rc = linux_boot_entry(&serial_entry, fb_orient, cfg.pass_fbcon_rotate);
+	fb_print_set_color(COL_ERR, COL_BG);
+	fb_printf("serial boot failed (rc=%d)\n", rc);
+	usb_cdc_printf("serial boot failed (rc=%d)\r\n", rc);
+	return rc;
+}
+
+static void serial_set_field(const char *field, const char *value)
+{
+	if (!strcmp(field, "cmdline")) {
+		serial_copy_trim(serial_entry.cmdline, sizeof(serial_entry.cmdline), value);
+		usb_cdc_printf("cmdline set (%u bytes)\r\n", (unsigned)strlen(serial_entry.cmdline));
+		return;
+	}
+	if (!strcmp(field, "kernel") || !strcmp(field, "initrd") || !strcmp(field, "dtb")) {
+		char *dst;
+		size_t cap;
+
+		if (!strcmp(field, "kernel")) {
+			dst = serial_entry.kernel;
+			cap = sizeof(serial_entry.kernel);
+		} else if (!strcmp(field, "initrd")) {
+			dst = serial_entry.initrd;
+			cap = sizeof(serial_entry.initrd);
+		} else {
+			dst = serial_entry.dtb;
+			cap = sizeof(serial_entry.dtb);
+		}
+		serial_copy_trim(dst, cap, value);
+		if (!serial_spec_ok(dst)) {
+			dst[0] = '\0';
+			usb_cdc_write("error: path must start with LABEL= or PARTLABEL=\r\n");
+			return;
+		}
+		usb_cdc_printf("%s set: %s\r\n", field, dst);
+		return;
+	}
+	usb_cdc_printf("error: unknown field '%s'\r\n", field);
+}
+
+static void serial_boot_args(const char *args)
+{
+	char k[BOOT_PATH_MAX], i[BOOT_PATH_MAX], d[BOOT_PATH_MAX];
+	const char *p = serial_skip_ws(args);
+	size_t n;
+
+	if (!*p) {
+		serial_boot_mode = 1;
+		usb_cdc_write("booting serial target\r\n");
+		return;
+	}
+	n = serial_token_len(p);
+	if (!*serial_skip_ws(p + n)) {
+		char id[24];
+		int idx;
+
+		if (n >= sizeof(id))
+			n = sizeof(id) - 1;
+		memcpy(id, p, n);
+		id[n] = '\0';
+		idx = serial_find_entry(id);
+		if (idx < 0) {
+			usb_cdc_printf("error: no entry '%s'\r\n", id);
+			return;
+		}
+		usb_cdc_printf("booting entry %s\r\n", id);
+		serial_boot_entry_idx = idx;
+		serial_boot_mode = 2;
+		return;
+	}
+	/* boot <kernel-spec> <initrd-spec> <dtb-spec> <cmdline...> */
+	{
+		const char *t = serial_skip_ws(args);
+		size_t l = serial_token_len(t);
+
+		if (!l || l >= sizeof(k)) {
+			usb_cdc_write("error: bad kernel spec\r\n");
+			return;
+		}
+		memcpy(k, t, l);
+		k[l] = '\0';
+		t = serial_skip_ws(t + l);
+		l = serial_token_len(t);
+		if (!l || l >= sizeof(i)) {
+			usb_cdc_write("error: missing initrd spec\r\n");
+			return;
+		}
+		memcpy(i, t, l);
+		i[l] = '\0';
+		t = serial_skip_ws(t + l);
+		l = serial_token_len(t);
+		if (!l || l >= sizeof(d)) {
+			usb_cdc_write("error: missing dtb spec\r\n");
+			return;
+		}
+		memcpy(d, t, l);
+		d[l] = '\0';
+		t = serial_skip_ws(t + l);
+		if (!*t) {
+			usb_cdc_write("error: missing cmdline (use set cmdline, or append after dtb)\r\n");
+			return;
+		}
+		if (!serial_spec_ok(k) || !serial_spec_ok(i) || !serial_spec_ok(d)) {
+			usb_cdc_write("error: kernel/initrd/dtb need LABEL= or PARTLABEL=\r\n");
+			return;
+		}
+		serial_copy_trim(serial_entry.kernel, sizeof(serial_entry.kernel), k);
+		serial_copy_trim(serial_entry.initrd, sizeof(serial_entry.initrd), i);
+		serial_copy_trim(serial_entry.dtb, sizeof(serial_entry.dtb), d);
+		serial_copy_trim(serial_entry.cmdline, sizeof(serial_entry.cmdline), t);
+		serial_boot_mode = 1;
+		usb_cdc_write("booting serial target\r\n");
+	}
+}
+
+static void serial_line_handler(const char *line)
+{
+	const char *p = serial_skip_ws(line);
+	size_t n = serial_token_len(p);
+	const char *args;
+
+	if (!n)
+		return;
+	args = serial_skip_ws(p + n);
+
+	if (serial_tok_eq(p, n, "help") || serial_tok_eq(p, n, "?")) {
+		serial_help();
+		return;
+	}
+	if (serial_tok_eq(p, n, "list") || serial_tok_eq(p, n, "entries")) {
+		serial_list_entries();
+		return;
+	}
+	if (serial_tok_eq(p, n, "show")) {
+		serial_show_entry();
+		return;
+	}
+	if (serial_tok_eq(p, n, "reset")) {
+		memset(&serial_entry, 0, sizeof(serial_entry));
+		usb_cdc_write("serial boot target cleared\r\n");
+		return;
+	}
+	if (serial_tok_eq(p, n, "set")) {
+		const char *f = args;
+		size_t fn = serial_token_len(f);
+		const char *v;
+
+		if (!fn) {
+			usb_cdc_write("error: set <field> <value>\r\n");
+			return;
+		}
+		v = serial_skip_ws(f + fn);
+		{
+			char field[16];
+
+			if (fn >= sizeof(field))
+				fn = sizeof(field) - 1;
+			memcpy(field, f, fn);
+			field[fn] = '\0';
+			serial_set_field(field, v);
+		}
+		return;
+	}
+	if (serial_tok_eq(p, n, "cmdline")) {
+		serial_set_field("cmdline", args);
+		return;
+	}
+	if (serial_tok_eq(p, n, "boot")) {
+		serial_boot_args(args);
+		return;
+	}
+	if (serial_tok_eq(p, n, "reboot")) {
+		keys_reboot();
+		for (;;)
+			asm volatile("wfe");
+	}
+	if (serial_tok_eq(p, n, "poweroff")) {
+		keys_poweroff();
+		for (;;)
+			asm volatile("wfe");
+	}
+	usb_cdc_write("error: unknown command (try help)\r\n");
+}
+
 void main(uint64_t dtb_addr)
 {
 	(void)dtb_addr;
@@ -883,6 +1223,9 @@ void main(uint64_t dtb_addr)
 		for (;;)
 			asm volatile("wfe");
 	}
+
+	usb_cdc_init();
+	usb_cdc_set_line_cb(serial_line_handler);
 
 	if (ufs_init() == 0) {
 		int sync_rc;

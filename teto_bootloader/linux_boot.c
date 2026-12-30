@@ -16,6 +16,7 @@
 #include "fs.h"
 #include "libfdt.h"
 #include "minilibc.h"
+#include "usb_cdc.h"
 #include "vol.h"
 
 #define LOAD_KERNEL_BASE   0xa4000000ULL
@@ -415,6 +416,8 @@ int linux_boot_entry(const struct boot_entry *entry, int fb_orient,
 		  (unsigned long)(image_size / 1024u), dtb_sz / 1024u,
 		  (unsigned long)LOAD_RAMDISK_ADDR,
 		  (unsigned long)(LOAD_RAMDISK_ADDR + rd_sz));
+	usb_cdc_drain(250);
+
 
 	{
 		typedef void (*tramp_fn)(uint64_t dtb_a, uint64_t entry,
