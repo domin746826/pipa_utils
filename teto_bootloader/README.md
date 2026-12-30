@@ -16,6 +16,58 @@ Bootloader for the Xiaomi Pad 6 (`pipa`). ABL loads it like an ARM64 kernel. The
 
 `super` is unused.
 
+## USB serial console
+
+Teto exposes a CDC-ACM USB serial port on the USB-C connector (VID:PID
+`1209:0001`, serial string `TETODBG01`) before Linux starts. Connect the
+tablet to a host with a USB-C cable and open the port at 115200 8N1, for
+example on Linux:
+
+```sh
+picocom -q --imap lfcrlf -b 115200 /dev/ttyACM0
+```
+
+All `fb_printf` output is mirrored to the serial port. Opening a serial
+terminal (DTR) or pressing a key cancels the boot countdown and holds the
+menu; set `timeout 0` in `teto.cfg` to wait indefinitely for key or serial
+input.
+
+The serial shell accepts these commands:
+
+```
+help                                  show help
+list | entries                        list teto.cfg entries
+show                                  show the current serial boot target
+set kernel <LABEL=...|PARTLABEL=...>  set kernel image
+set initrd <LABEL=...|PARTLABEL=...>  set initramfs image
+set dtb <LABEL=...|PARTLABEL=...>     set DTB
+set cmdline <text|LABEL=...>          set literal cmdline or cmdline file
+reset                                 clear the serial boot target
+boot                                  boot the serial boot target
+boot <entry-id>                       boot an existing teto.cfg entry
+boot <k> <i> <d> <cmdline...>         set and boot an arbitrary target
+reboot | poweroff                     reset or power off
+```
+
+Paths use the same volume specification as `teto.cfg`. For example, to boot
+an arbitrary test kernel without changing `teto.cfg`:
+
+```
+set kernel LABEL=arch_rootfs:/boot/linux-pipa-dev/Image
+set initrd LABEL=arch_rootfs:/boot/linux-pipa-dev/initramfs.img
+set dtb LABEL=arch_rootfs:/boot/linux-pipa-dev/dtbs/qcom/sm8250-xiaomi-pipa.dtb
+set cmdline LABEL=arch_rootfs:/boot/linux-pipa-dev/cmdline.txt
+boot
+```
+
+The USB CDC-ACM hardware bring-up is adapted from
+[BxiiDN/UniXNU-pipa](https://github.com/BxiiDN/UniXNU-pipa)
+(`package/UsbDebugCdc.cpp`, `package/UsbDebugHw.h` and `package/UsbDebugCdc.h`,
+BSD-2-Clause-Patent). The register definitions and Shell support live in
+`usb_cdc.c`, `usb_cdc.h`, `usb_cdc_wire.h`, `qcom_rpmh.c/h` and
+`smmu_bypass.h`. Full third-party license text is in
+[`../THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES).
+
 ## Build
 
 ```

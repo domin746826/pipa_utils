@@ -105,6 +105,15 @@ int memcmp(const void *a, const void *b, size_t n)
 	return 0;
 }
 
+char *strcpy(char *dst, const char *src)
+{
+	char *d = dst;
+
+	while ((*d++ = *src++))
+		;
+	return dst;
+}
+
 size_t strlen(const char *s)
 {
 	size_t n = 0;
